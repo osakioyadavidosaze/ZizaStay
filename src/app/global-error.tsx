@@ -5,11 +5,14 @@
 export const dynamic = 'force-dynamic'
 
 export default function GlobalError({
+  error,
   reset,
 }: {
   error: Error & { digest?: string }
   reset: () => void
 }) {
+  const missingSupabaseConfig = error.message.includes('Set NEXT_PUBLIC_SUPABASE_URL')
+
   return (
     <html lang="en">
       <body
@@ -26,7 +29,14 @@ export default function GlobalError({
       >
         <div style={{ textAlign: 'center', padding: '2rem' }}>
           <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>🏨</div>
-          <h2 style={{ color: '#10b981', marginBottom: '0.5rem' }}>Something went wrong</h2>
+          <h2 style={{ color: '#10b981', marginBottom: '0.5rem' }}>
+            {missingSupabaseConfig ? 'Supabase is not configured' : 'Something went wrong'}
+          </h2>
+          <p style={{ maxWidth: '28rem', lineHeight: 1.6, margin: '0 auto 1.5rem', color: '#a1a1aa' }}>
+            {missingSupabaseConfig
+              ? 'Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY (or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) to this Vercel project, then redeploy.'
+              : 'Please try again. If the problem continues, contact the hotel administrator.'}
+          </p>
           <button
             onClick={reset}
             style={{
@@ -39,7 +49,7 @@ export default function GlobalError({
               fontWeight: 600,
             }}
           >
-            Try again
+            {missingSupabaseConfig ? 'Retry after redeploy' : 'Try again'}
           </button>
         </div>
       </body>
