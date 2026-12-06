@@ -1,5 +1,5 @@
 export function genRefCode(): string {
-  return `RES-${Math.floor(100 + Math.random() * 900)}`
+  return `RES-${globalThis.crypto.randomUUID().slice(0, 8).toUpperCase()}`
 }
 
 export function formatNaira(amount: number): string {

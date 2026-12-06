@@ -22,27 +22,38 @@ export default function DeskPage() {
   const [showWalkIn, setShowWalkIn] = useState(false)
   const [staffName, setStaffName] = useState('')
   const [assignMap, setAssignMap] = useState<Record<string, string>>({})
+  const [paymentMap, setPaymentMap] = useState<Record<string, Reservation['payment_method']>>({})
+  const [rateMap, setRateMap] = useState<Record<string, string>>({})
 
   const load = useCallback(async () => {
-    const { data: { user } } = await supabase.auth.getUser()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError) { toast.error(authError.message); return }
     if (!user) { router.push('/login'); return }
 
-    const { data: staff } = await supabase.from('hotel_staff').select('*, hotels(*)').eq('user_id', user.id).single()
+    const { data: staff, error: staffError } = await supabase.from('hotel_staff').select('*, hotels(*)').eq('user_id', user.id).single()
+    if (staffError) { toast.error(staffError.message); return }
     if (!staff) { toast.error('No hotel found for this account'); return }
 
     setStaffName(staff.full_name ?? 'Staff')
     const h = staff.hotels as unknown as Hotel
     setHotel(h)
 
-    const [{ data: res }, { data: rm }] = await Promise.all([
+    const [reservationsResult, roomsResult] = await Promise.all([
       supabase.from('reservations').select('*, rooms(*)').eq('hotel_id', h.id).eq('status', 'pending').order('created_at', { ascending: false }),
       supabase.from('rooms').select('*').eq('hotel_id', h.id).order('room_number'),
     ])
-    setReservations(res ?? [])
-    setRooms(rm ?? [])
+    if (reservationsResult.error) { toast.error(reservationsResult.error.message); return }
+    if (roomsResult.error) { toast.error(roomsResult.error.message); return }
+    setReservations(reservationsResult.data ?? [])
+    setRooms(roomsResult.data ?? [])
   }, [router])
 
   useEffect(() => { load() }, [load])
+  useEffect(() => {
+    if (!hotel?.id) return
+    const interval = window.setInterval(() => { void load() }, 15000)
+    return () => window.clearInterval(interval)
+  }, [hotel?.id, load])
 
   async function approveReservation(res: Reservation) {
     const roomId = assignMap[res.id]
@@ -50,29 +61,121 @@ export default function DeskPage() {
     const room = rooms.find(r => r.id === roomId)
     if (!room) return
 
-    await Promise.all([
-      supabase.from('reservations').update({ status: 'checked_in', room_id: roomId, approved_by: (await supabase.auth.getUser()).data.user?.id }).eq('id', res.id),
-      supabase.from('rooms').update({ status: 'occupied' }).eq('id', roomId),
-      supabase.from('audit_logs').insert({ hotel_id: hotel!.id, staff_name: staffName, action: 'check_in', details: { ref_code: res.ref_code, room: room.room_number, guest: res.guest_name } }),
-    ])
-    toast.success(`${res.guest_name} checked in to Room ${room.room_number}`)
+    const { data: { user }, error: userError } = await supabase.auth.getUser()
+    if (userError || !user) { toast.error(userError?.message ?? 'Sign in again to continue'); return }
+    const { data: updatedRoom, error: roomError } = await supabase
+      .from('rooms').update({ status: 'occupied' }).eq('id', roomId).eq('status', 'available').select('id').maybeSingle()
+    if (roomError || !updatedRoom) {
+      toast.error(roomError?.message ?? 'That room is no longer available')
+      await load()
+      return
+    }
+
+    const { data: updatedReservation, error: reservationError } = await supabase
+      .from('reservations')
+      .update({
+        status: 'checked_in',
+        room_id: roomId,
+        payment_method: paymentMap[res.id] ?? res.payment_method,
+        payment_status: 'paid',
+        approved_by: user.id,
+      })
+      .eq('id', res.id).eq('status', 'pending').select('id').maybeSingle()
+    if (reservationError || !updatedReservation) {
+      const { error: rollbackError } = await supabase.from('rooms').update({ status: 'available' }).eq('id', roomId)
+      toast.error(rollbackError?.message ?? reservationError?.message ?? 'Reservation is no longer pending')
+      await load()
+      return
+    }
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      hotel_id: hotel!.id,
+      staff_name: staffName,
+      action: 'check_in',
+      details: { ref_code: res.ref_code, room: room.room_number, guest: res.guest_name },
+    })
+    if (auditError) toast.error(`Checked in, but audit log could not be saved: ${auditError.message}`)
+    else toast.success(`${res.guest_name} checked in to Room ${room.room_number}`)
     load()
   }
 
   async function denyReservation(res: Reservation) {
-    await supabase.from('reservations').update({ status: 'denied' }).eq('id', res.id)
-    await supabase.from('audit_logs').insert({ hotel_id: hotel!.id, staff_name: staffName, action: 'deny_reservation', details: { ref_code: res.ref_code } })
-    toast.success('Reservation denied')
+    const { data: denied, error } = await supabase.from('reservations')
+      .update({ status: 'denied' }).eq('id', res.id).eq('status', 'pending').select('id').maybeSingle()
+    if (error || !denied) {
+      toast.error(error?.message ?? 'Reservation is no longer pending')
+      await load()
+      return
+    }
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      hotel_id: hotel!.id,
+      staff_name: staffName,
+      action: 'deny_reservation',
+      details: { ref_code: res.ref_code },
+    })
+    if (auditError) toast.error(`Reservation denied, but audit log could not be saved: ${auditError.message}`)
+    else toast.success('Reservation denied')
     load()
   }
 
   async function updateRoomStatus(room: Room, status: Room['status']) {
-    await supabase.from('rooms').update({ status }).eq('id', room.id)
-    await supabase.from('audit_logs').insert({ hotel_id: hotel!.id, staff_name: staffName, action: `room_status_${status}`, details: { room: room.room_number } })
-    if (status === 'available' || status === 'cleaning') {
-      await supabase.from('reservations').update({ status: 'checked_out' }).eq('room_id', room.id).eq('status', 'checked_in')
+    const { data: updatedRoom, error: roomError } = await supabase
+      .from('rooms').update({ status }).eq('id', room.id).eq('status', room.status).select('id').maybeSingle()
+    if (roomError || !updatedRoom) {
+      toast.error(roomError?.message ?? 'Room status changed elsewhere; refresh and try again')
+      await load()
+      return
     }
+    if (room.status === 'occupied' && status === 'cleaning') {
+      const { error: checkoutError } = await supabase.from('reservations')
+        .update({ status: 'checked_out' }).eq('room_id', room.id).eq('status', 'checked_in')
+      if (checkoutError) {
+        const { error: rollbackError } = await supabase.from('rooms').update({ status: room.status }).eq('id', room.id)
+        toast.error(rollbackError?.message ?? checkoutError.message)
+        await load()
+        return
+      }
+    }
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      hotel_id: hotel!.id,
+      staff_name: staffName,
+      action: `room_status_${status}`,
+      details: { room: room.room_number },
+    })
+    if (auditError) toast.error(`Room updated, but audit log could not be saved: ${auditError.message}`)
+    else toast.success(`Room ${room.room_number} marked ${status}`)
     load()
+  }
+
+  async function updateRoomRate(room: Room) {
+    const rate = Number(rateMap[room.id] ?? room.nightly_rate)
+    if (!Number.isFinite(rate) || rate < 0) {
+      toast.error('Enter a valid non-negative nightly rate')
+      return
+    }
+    const { data: updatedRoom, error } = await supabase.from('rooms')
+      .update({ nightly_rate: rate })
+      .eq('id', room.id)
+      .eq('hotel_id', room.hotel_id)
+      .select('id')
+      .maybeSingle()
+    if (error || !updatedRoom) {
+      toast.error(error?.message ?? 'Could not update this room rate')
+      return
+    }
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      hotel_id: room.hotel_id,
+      staff_name: staffName,
+      action: 'room_rate_edit',
+      details: { room: room.room_number, previous_rate: room.nightly_rate, nightly_rate: rate },
+    })
+    if (auditError) toast.error(`Rate updated, but audit log could not be saved: ${auditError.message}`)
+    else toast.success(`Room ${room.room_number} rate updated`)
+    setRateMap(current => {
+      const next = { ...current }
+      delete next[room.id]
+      return next
+    })
+    await load()
   }
 
   const filteredRooms = filter === 'all' ? rooms : rooms.filter(r => r.status === filter)
@@ -117,6 +220,17 @@ export default function DeskPage() {
                       <option value="">Assign Room</option>
                       {availableRooms.map(r => <option key={r.id} value={r.id}>Room {r.room_number} ({r.category})</option>)}
                     </select>
+                    <select
+                      className="input w-36 text-sm"
+                      aria-label={`Payment method for ${res.guest_name}`}
+                      value={paymentMap[res.id] ?? res.payment_method}
+                      disabled={res.payment_status === 'paid'}
+                      onChange={e => setPaymentMap(m => ({ ...m, [res.id]: e.target.value as Reservation['payment_method'] }))}
+                    >
+                      {(res.payment_status === 'paid' ? [res.payment_method] : ['pos', 'transfer', 'cash'] as const).map(method => (
+                        <option key={method} value={method}>{method === 'transfer' ? 'Bank Transfer' : method.toUpperCase()}</option>
+                      ))}
+                    </select>
                     <button className="btn-primary text-sm" onClick={() => approveReservation(res)}>✓ Approve & Check-In</button>
                     <button className="btn-secondary text-sm" onClick={() => denyReservation(res)}>✗ Deny</button>
                   </div>
@@ -141,7 +255,7 @@ export default function DeskPage() {
             {(['all', 'available', 'occupied', 'reserved', 'cleaning', 'maintenance'] as RoomFilter[]).map(f => (
               <button key={f} onClick={() => setFilter(f)}
                 className={`px-3 py-1 rounded-full text-sm font-medium border transition-colors capitalize ${filter === f ? 'border-amber-600 text-amber-600' : 'border-transparent'}`}
-                style={{ background: filter === f ? 'rgba(180,140,11,0.1)' : 'var(--card)' }}>
+                style={{ background: filter === f ? 'rgba(16,185,129,0.1)' : 'var(--card)' }}>
                 {f} {f === 'all' ? `(${rooms.length})` : `(${rooms.filter(r => r.status === f).length})`}
               </button>
             ))}
@@ -157,7 +271,21 @@ export default function DeskPage() {
                   </div>
                   <span className={`badge ${statusColor(room.status)}`}>{room.status}</span>
                 </div>
-                <div className="text-sm mb-3" style={{ color: '#b8860b' }}>{formatNaira(room.nightly_rate)}/night</div>
+                <div className="text-sm mb-3" style={{ color: '#10b981' }}>{formatNaira(room.nightly_rate)}/night</div>
+                <div className="flex gap-2 mb-3">
+                  <input
+                    className="input text-sm"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    aria-label={`Nightly rate for room ${room.room_number}`}
+                    value={rateMap[room.id] ?? String(room.nightly_rate)}
+                    onChange={event => setRateMap(current => ({ ...current, [room.id]: event.target.value }))}
+                  />
+                  <button className="btn-secondary text-xs py-1 px-2 whitespace-nowrap" onClick={() => updateRoomRate(room)}>
+                    Save Rate
+                  </button>
+                </div>
                 <div className="flex gap-1 flex-wrap">
                   {room.status === 'occupied' && (
                     <button className="btn-secondary text-xs py-1 px-2" onClick={() => updateRoomStatus(room, 'cleaning')}>Check Out</button>

@@ -1,19 +1,21 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #f8f5f0;
-  --fg: #1a1a1a;
+  --bg: #f5f7f6;
+  --fg: #18181b;
   --card: #ffffff;
-  --card-border: #e5e0d8;
-  --muted: #6b6560;
+  --card-border: #dce5e0;
+  --muted: #66736c;
+  --emerald: #10b981;
+  --gold: #f59e0b;
 }
 
 .dark {
-  --bg: #0d0d0f;
-  --fg: #f0ede8;
-  --card: #18181b;
-  --card-border: #2a2a2e;
-  --muted: #9ca3af;
+  --bg: #09090b;
+  --fg: #f4f4f5;
+  --card: rgba(24, 24, 27, 0.88);
+  --card-border: rgba(255, 255, 255, 0.1);
+  --muted: #a1a1aa;
 }
 
 body {
@@ -27,6 +29,7 @@ body {
   background: rgba(255,255,255,0.06);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 0.9rem;
 }
 
 .dark .glass {
@@ -37,11 +40,12 @@ body {
 .card {
   background: var(--card);
   border: 1px solid var(--card-border);
-  border-radius: 0.75rem;
+  border-radius: 0.9rem;
+  backdrop-filter: blur(14px);
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, #b8860b, #d4a017);
+  background: linear-gradient(115deg, var(--emerald), var(--gold));
   color: #fff;
   font-weight: 600;
   padding: 0.6rem 1.4rem;
@@ -53,6 +57,7 @@ body {
 
 .btn-primary:hover { opacity: 0.9; transform: translateY(-1px); }
 .btn-primary:active { transform: translateY(0); }
+.btn-primary:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
 
 .btn-secondary {
   background: transparent;
@@ -65,7 +70,7 @@ body {
   cursor: pointer;
 }
 
-.btn-secondary:hover { background: rgba(180,140,11,0.08); }
+.btn-secondary:hover { background: rgba(16,185,129,0.08); }
 
 .input {
   width: 100%;
@@ -79,7 +84,7 @@ body {
   transition: border-color 0.15s;
 }
 
-.input:focus { border-color: #b8860b; }
+.input:focus { border-color: var(--emerald); }
 
 .badge {
   display: inline-flex;

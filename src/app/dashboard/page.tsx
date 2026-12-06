@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState, useCallback } from 'react'
 import { supabase } from '@/lib/supabase/client'
-import type { Hotel, AuditLog, Reservation, Room } from '@/lib/types'
+import type { Hotel, AuditLog, Reservation, Room, HotelStaff } from '@/lib/types'
 import { formatNaira } from '@/lib/utils'
 import { toast, Toaster } from 'sonner'
 import ThemeToggle from '@/components/ThemeToggle'
@@ -16,33 +16,69 @@ export default function DashboardPage() {
   const [logs, setLogs] = useState<AuditLog[]>([])
   const [reservations, setReservations] = useState<Reservation[]>([])
   const [rooms, setRooms] = useState<Room[]>([])
+  const [staffMembers, setStaffMembers] = useState<HotelStaff[]>([])
   const [showQR, setShowQR] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [form, setForm] = useState({ name: '', tagline: '', promo_headline: '', welcome_msg: '', checkin_rules: '', whatsapp: '' })
+  const [uploading, setUploading] = useState(false)
+  const [creatingStaff, setCreatingStaff] = useState(false)
+  const [staffForm, setStaffForm] = useState({ full_name: '', username: '', password: '' })
+  const [form, setForm] = useState({
+    name: '',
+    tagline: '',
+    promo_headline: '',
+    welcome_msg: '',
+    checkin_rules: '',
+    whatsapp: '',
+    banner_url: '',
+    logo_url: '',
+  })
 
   const load = useCallback(async () => {
-    const { data: { user } } = await supabase.auth.getUser()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError) { toast.error(authError.message); return }
     if (!user) { router.push('/login'); return }
 
-    const { data: staff } = await supabase.from('hotel_staff').select('*, hotels(*)').eq('user_id', user.id).single()
+    const { data: staff, error: staffError } = await supabase.from('hotel_staff').select('*, hotels(*)').eq('user_id', user.id).single()
+    if (staffError) { toast.error(staffError.message); return }
     if (!staff) { router.push('/signup'); return }
+    if (staff.role !== 'owner') { router.push('/desk'); return }
 
     const h = staff.hotels as unknown as Hotel
     setHotel(h)
-    setForm({ name: h.name, tagline: h.tagline ?? '', promo_headline: h.promo_headline ?? '', welcome_msg: h.welcome_msg ?? '', checkin_rules: h.checkin_rules ?? '', whatsapp: h.whatsapp ?? '' })
+    setForm({
+      name: h.name,
+      tagline: h.tagline ?? '',
+      promo_headline: h.promo_headline ?? '',
+      welcome_msg: h.welcome_msg ?? '',
+      checkin_rules: h.checkin_rules ?? '',
+      whatsapp: h.whatsapp ?? '',
+      banner_url: h.banner_url ?? '',
+      logo_url: h.logo_url ?? '',
+    })
 
     const today = new Date().toISOString().split('T')[0]
-    const [{ data: logsData }, { data: resData }, { data: roomsData }] = await Promise.all([
+    const [logsResult, reservationsResult, roomsResult, staffResult] = await Promise.all([
       supabase.from('audit_logs').select('*').eq('hotel_id', h.id).order('created_at', { ascending: false }).limit(50),
       supabase.from('reservations').select('*').eq('hotel_id', h.id).gte('created_at', today),
       supabase.from('rooms').select('*').eq('hotel_id', h.id),
+      supabase.from('hotel_staff').select('*').eq('hotel_id', h.id).order('created_at'),
     ])
-    setLogs(logsData ?? [])
-    setReservations(resData ?? [])
-    setRooms(roomsData ?? [])
+    if (logsResult.error) { toast.error(logsResult.error.message); return }
+    if (reservationsResult.error) { toast.error(reservationsResult.error.message); return }
+    if (roomsResult.error) { toast.error(roomsResult.error.message); return }
+    if (staffResult.error) { toast.error(staffResult.error.message); return }
+    setLogs(logsResult.data ?? [])
+    setReservations(reservationsResult.data ?? [])
+    setRooms(roomsResult.data ?? [])
+    setStaffMembers(staffResult.data ?? [])
   }, [router])
 
   useEffect(() => { load() }, [load])
+  useEffect(() => {
+    if (!hotel?.id) return
+    const interval = window.setInterval(() => { void load() }, 30000)
+    return () => window.clearInterval(interval)
+  }, [hotel?.id, load])
 
   async function saveHotel() {
     if (!hotel) return
@@ -54,22 +90,52 @@ export default function DashboardPage() {
     load()
   }
 
+  async function createStaffAccount(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!hotel) return
+    setCreatingStaff(true)
+    const response = await fetch('/api/staff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hotel_id: hotel.id, ...staffForm }),
+    })
+    const result = await response.json() as { error?: string; username?: string }
+    setCreatingStaff(false)
+    if (!response.ok || !result.username) {
+      toast.error(result.error ?? 'Could not create receptionist account')
+      return
+    }
+    toast.success(`Receptionist account created: ${result.username}`)
+    setStaffForm({ full_name: '', username: '', password: '' })
+    await load()
+  }
+
   async function uploadFile(file: File, field: 'banner_url' | 'logo_url') {
-    const path = `${field === 'banner_url' ? 'banners' : 'logos'}/${hotel!.id}/${Date.now()}-${file.name}`
+    if (!hotel) return
+    if (!file.type.startsWith('image/')) { toast.error('Choose an image file'); return }
+    if (file.size > 5 * 1024 * 1024) { toast.error('Images must be 5 MB or smaller'); return }
+    setUploading(true)
+    const safeName = file.name.replace(/[^\w.-]/g, '-')
+    const path = `${field === 'banner_url' ? 'banners' : 'logos'}/${hotel.id}/${Date.now()}-${safeName}`
     const { error } = await supabase.storage.from('hotel-media').upload(path, file, { upsert: true })
-    if (error) { toast.error(error.message); return }
+    if (error) {
+      setUploading(false)
+      toast.error(error.message)
+      return
+    }
     const { data } = supabase.storage.from('hotel-media').getPublicUrl(path)
-    await supabase.from('hotels').update({ [field]: data.publicUrl }).eq('id', hotel!.id)
-    toast.success(`${field === 'banner_url' ? 'Banner' : 'Logo'} updated!`)
-    load()
+    setForm(current => ({ ...current, [field]: data.publicUrl }))
+    setUploading(false)
+    toast.success('Image uploaded. Save & Publish Live to apply it.')
   }
 
   // Revenue stats
-  const todayRevenue = reservations.filter(r => r.status === 'checked_in' || r.status === 'checked_out').reduce((s, r) => s + (r.total_amount ?? 0), 0)
+  const paidToday = reservations.filter(r => r.payment_status === 'paid')
+  const todayRevenue = paidToday.reduce((sum, reservation) => sum + (reservation.total_amount ?? 0), 0)
   const occupiedCount = rooms.filter(r => r.status === 'occupied').length
   const paymentBreakdown = (['cash', 'pos', 'transfer', 'online'] as const).map(method => ({
     method,
-    amount: reservations.filter(r => r.payment_method === method && (r.status === 'checked_in' || r.status === 'checked_out')).reduce((s, r) => s + (r.total_amount ?? 0), 0),
+    amount: paidToday.filter(r => r.payment_method === method).reduce((sum, reservation) => sum + (reservation.total_amount ?? 0), 0),
   }))
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000'
@@ -99,7 +165,7 @@ export default function DashboardPage() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div className="card p-4 col-span-2 md:col-span-1">
               <p className="text-xs mb-1" style={{ color: 'var(--muted)' }}>Total Revenue Today</p>
-              <p className="text-2xl font-bold" style={{ color: '#b8860b' }}>{formatNaira(todayRevenue)}</p>
+              <p className="text-2xl font-bold" style={{ color: '#10b981' }}>{formatNaira(todayRevenue)}</p>
             </div>
             <div className="card p-4">
               <p className="text-xs mb-1" style={{ color: 'var(--muted)' }}>Occupancy</p>
@@ -121,26 +187,26 @@ export default function DashboardPage() {
             {/* Banner upload */}
             <div>
               <label className="text-sm font-medium mb-2 block">Hero Banner Image</label>
-              {hotel.banner_url && (
+              {form.banner_url && (
                 <div className="relative h-32 rounded-lg overflow-hidden mb-2">
-                  <Image src={hotel.banner_url} alt="banner" fill className="object-cover" />
+                  <Image src={form.banner_url} alt="banner" fill className="object-cover" />
                 </div>
               )}
               <label className="btn-secondary text-sm flex items-center gap-2 w-fit cursor-pointer">
                 <Upload size={14} /> Upload Banner
-                <input type="file" accept="image/*" className="hidden" onChange={e => e.target.files?.[0] && uploadFile(e.target.files[0], 'banner_url')} />
+                <input type="file" accept="image/*" className="hidden" disabled={uploading} onChange={e => e.target.files?.[0] && uploadFile(e.target.files[0], 'banner_url')} />
               </label>
             </div>
 
             {/* Logo upload */}
             <div>
               <label className="text-sm font-medium mb-2 block">Hotel Logo</label>
-              {hotel.logo_url && (
-                <Image src={hotel.logo_url} alt="logo" width={64} height={64} className="rounded-full border-2 mb-2" style={{ borderColor: '#b8860b' }} />
+              {form.logo_url && (
+                <Image src={form.logo_url} alt="logo" width={64} height={64} className="rounded-full border-2 mb-2" style={{ borderColor: '#f59e0b' }} />
               )}
               <label className="btn-secondary text-sm flex items-center gap-2 w-fit cursor-pointer">
                 <Upload size={14} /> Upload Logo
-                <input type="file" accept="image/*" className="hidden" onChange={e => e.target.files?.[0] && uploadFile(e.target.files[0], 'logo_url')} />
+                <input type="file" accept="image/*" className="hidden" disabled={uploading} onChange={e => e.target.files?.[0] && uploadFile(e.target.files[0], 'logo_url')} />
               </label>
             </div>
 
@@ -172,12 +238,66 @@ export default function DashboardPage() {
             </div>
 
             <div className="flex gap-3">
-              <button className="btn-primary flex items-center gap-2" onClick={saveHotel} disabled={saving}>
-                <Save size={14} /> {saving ? 'Saving…' : 'Save & Publish Live'}
+              <button className="btn-primary flex items-center gap-2" onClick={saveHotel} disabled={saving || uploading}>
+                <Save size={14} /> {saving ? 'Saving…' : uploading ? 'Uploading…' : 'Save & Publish Live'}
               </button>
               <button className="btn-secondary flex items-center gap-2" onClick={() => setShowQR(true)}>
                 <QrCode size={14} /> Generate QR Standee
               </button>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h2 className="font-bold text-lg mb-4">👥 Hotel Staff</h2>
+          <div className="grid gap-4 md:grid-cols-2">
+            <form className="card p-6 space-y-3" onSubmit={createStaffAccount}>
+              <h3 className="font-semibold">Add Receptionist</h3>
+              <input
+                className="input"
+                placeholder="Full name"
+                autoComplete="name"
+                value={staffForm.full_name}
+                onChange={event => setStaffForm(form => ({ ...form, full_name: event.target.value }))}
+                required
+              />
+              <input
+                className="input"
+                placeholder="Username (3–30 characters)"
+                autoComplete="off"
+                value={staffForm.username}
+                onChange={event => setStaffForm(form => ({ ...form, username: event.target.value }))}
+                required
+              />
+              <input
+                className="input"
+                type="password"
+                placeholder="Temporary password (8+ characters)"
+                autoComplete="new-password"
+                minLength={8}
+                value={staffForm.password}
+                onChange={event => setStaffForm(form => ({ ...form, password: event.target.value }))}
+                required
+              />
+              <button className="btn-primary w-full" type="submit" disabled={creatingStaff}>
+                {creatingStaff ? 'Creating account…' : 'Create Receptionist Account'}
+              </button>
+              <p className="text-xs" style={{ color: 'var(--muted)' }}>
+                Share the username and temporary password with your receptionist. They can sign in at /login.
+              </p>
+            </form>
+            <div className="card p-4">
+              <h3 className="font-semibold mb-3">Staff Accounts</h3>
+              <div className="space-y-2">
+                {staffMembers.map(member => (
+                  <div key={member.id} className="flex items-center justify-between rounded-lg border p-3" style={{ borderColor: 'var(--card-border)' }}>
+                    <span className="font-medium">{member.full_name || 'Hotel Staff'}</span>
+                    <span className={`badge ${member.role === 'owner' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'}`}>
+                      {member.role}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </section>

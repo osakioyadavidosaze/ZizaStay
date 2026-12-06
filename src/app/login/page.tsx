@@ -28,7 +28,7 @@ export default function LoginPage() {
         <div className="card p-8 w-full max-w-md">
           <div className="text-center mb-6">
             <div className="text-3xl mb-2">🏨</div>
-            <h1 className="text-2xl font-bold" style={{ color: '#b8860b' }}>Sign In to ZizaStay</h1>
+            <h1 className="text-2xl font-bold" style={{ color: '#10b981' }}>Sign In to ZizaStay</h1>
           </div>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
@@ -44,7 +44,7 @@ export default function LoginPage() {
             </button>
           </form>
           <p className="text-center text-sm mt-4" style={{ color: 'var(--muted)' }}>
-            No account? <Link href="/signup" className="underline" style={{ color: '#b8860b' }}>Register your hotel</Link>
+            No account? <Link href="/signup" className="underline" style={{ color: '#10b981' }}>Register your hotel</Link>
           </p>
         </div>
       </main>

@@ -19,18 +19,18 @@ export default function GlobalError({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: '#0d0d0f',
-          color: '#f0ede8',
+          background: '#09090b',
+          color: '#f4f4f5',
           fontFamily: 'system-ui, sans-serif',
         }}
       >
         <div style={{ textAlign: 'center', padding: '2rem' }}>
           <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>🏨</div>
-          <h2 style={{ color: '#b8860b', marginBottom: '0.5rem' }}>Something went wrong</h2>
+          <h2 style={{ color: '#10b981', marginBottom: '0.5rem' }}>Something went wrong</h2>
           <button
             onClick={reset}
             style={{
-              background: 'linear-gradient(135deg,#b8860b,#d4a017)',
+              background: 'linear-gradient(115deg,#10b981,#f59e0b)',
               color: '#fff',
               border: 'none',
               padding: '0.6rem 1.4rem',

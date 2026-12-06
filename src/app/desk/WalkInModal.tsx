@@ -18,25 +18,61 @@ export default function WalkInModal({ hotel, rooms, staffName, onClose }: { hote
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!form.guest_name || !form.room_id || !form.checkout_date) { toast.error('Fill all required fields'); return }
+    if (!form.guest_name || !form.guest_phone || !form.room_id || !form.checkout_date) {
+      toast.error('Fill all required fields')
+      return
+    }
+    if (new Date(`${form.checkout_date}T00:00:00`) <= new Date(`${form.checkin_date}T00:00:00`)) {
+      toast.error('Check-out must be after check-in')
+      return
+    }
     setLoading(true)
     const code = genRefCode()
-    const room = rooms.find(r => r.id === form.room_id)!
+    const room = rooms.find(r => r.id === form.room_id)
+    if (!room) {
+      toast.error('Select an available room')
+      setLoading(false)
+      return
+    }
     const nights = Math.max(1, Math.ceil((new Date(form.checkout_date).getTime() - new Date(form.checkin_date).getTime()) / 86400000))
 
-    await Promise.all([
-      supabase.from('reservations').insert({
-        hotel_id: hotel.id, room_id: form.room_id, ref_code: code,
-        guest_name: form.guest_name, guest_phone: form.guest_phone,
-        id_type: form.id_type, id_number: form.id_number,
-        checkin_date: form.checkin_date, checkout_date: form.checkout_date,
-        payment_method: form.payment_method, status: 'checked_in',
-        total_amount: room.nightly_rate * nights,
-      }),
-      supabase.from('rooms').update({ status: 'occupied' }).eq('id', form.room_id),
-      supabase.from('audit_logs').insert({ hotel_id: hotel.id, staff_name: staffName, action: 'walk_in_checkin', details: { ref_code: code, room: room.room_number, guest: form.guest_name } }),
-    ])
-    toast.success(`Walk-in ${form.guest_name} checked in — ${code}`)
+    const { data: updatedRoom, error: roomError } = await supabase.from('rooms')
+      .update({ status: 'occupied' }).eq('id', form.room_id).eq('status', 'available').select('id').maybeSingle()
+    if (roomError || !updatedRoom) {
+      toast.error(roomError?.message ?? 'That room is no longer available')
+      setLoading(false)
+      return
+    }
+
+    const { error: reservationError } = await supabase.from('reservations').insert({
+      hotel_id: hotel.id,
+      room_id: form.room_id,
+      ref_code: code,
+      guest_name: form.guest_name,
+      guest_phone: form.guest_phone,
+      id_type: form.id_type,
+      id_number: form.id_number,
+      checkin_date: form.checkin_date,
+      checkout_date: form.checkout_date,
+      payment_method: form.payment_method,
+      payment_status: 'paid',
+      status: 'checked_in',
+      total_amount: room.nightly_rate * nights,
+    })
+    if (reservationError) {
+      const { error: rollbackError } = await supabase.from('rooms').update({ status: 'available' }).eq('id', form.room_id)
+      toast.error(rollbackError?.message ?? reservationError.message)
+      setLoading(false)
+      return
+    }
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      hotel_id: hotel.id,
+      staff_name: staffName,
+      action: 'walk_in_checkin',
+      details: { ref_code: code, room: room.room_number, guest: form.guest_name },
+    })
+    if (auditError) toast.error(`Checked in, but audit log could not be saved: ${auditError.message}`)
+    else toast.success(`Walk-in ${form.guest_name} checked in — ${code}`)
     onClose()
   }
 
@@ -49,10 +85,10 @@ export default function WalkInModal({ hotel, rooms, staffName, onClose }: { hote
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
           <input className="input" placeholder="Guest Full Name *" value={form.guest_name} onChange={e => set('guest_name', e.target.value)} required />
-          <input className="input" placeholder="Phone / WhatsApp *" value={form.guest_phone} onChange={e => set('guest_phone', e.target.value)} />
+          <input className="input" placeholder="Phone / WhatsApp *" value={form.guest_phone} onChange={e => set('guest_phone', e.target.value)} required />
           <div className="grid grid-cols-2 gap-2">
             <select className="input" value={form.id_type} onChange={e => set('id_type', e.target.value)}>
-              {['NIN', 'Voters Card', 'Drivers License', 'Passport'].map(t => <option key={t}>{t}</option>)}
+              {['NIN', "Voter's Card", "Driver's License", 'Passport'].map(t => <option key={t}>{t}</option>)}
             </select>
             <input className="input" placeholder="ID Number" value={form.id_number} onChange={e => set('id_number', e.target.value)} />
           </div>

@@ -33,23 +33,51 @@ export default function GuestPortal({ hotel, rooms }: { hotel: Hotel; rooms: Roo
 
   async function submitBooking(paystackRef?: string) {
     setLoading(true)
-    const code = genRefCode()
-    const { error } = await supabase.from('reservations').insert({
-      hotel_id: hotel.id,
-      ref_code: code,
-      ...form,
-      total_amount: total,
-      payment_status: paystackRef ? 'paid' : 'pending',
-      paystack_ref: paystackRef,
-      status: 'pending',
-    })
+    let code: string
+    if (paystackRef && selected) {
+      const response = await fetch('/api/paystack/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reference: paystackRef,
+          hotel_id: hotel.id,
+          room_id: selected.id,
+          ...form,
+        }),
+      })
+      const result = await response.json() as { ref_code?: string; error?: string }
+      if (!response.ok || !result.ref_code) {
+        setLoading(false)
+        toast.error(result.error ?? 'Could not verify payment')
+        return
+      }
+      code = result.ref_code
+    } else {
+      code = genRefCode()
+      const { error } = await supabase.from('reservations').insert({
+        hotel_id: hotel.id,
+        ref_code: code,
+        ...form,
+        total_amount: total,
+        payment_status: 'pending',
+        status: 'pending',
+      })
+      if (error) {
+        setLoading(false)
+        toast.error(error.message)
+        return
+      }
+    }
     setLoading(false)
-    if (error) { toast.error(error.message); return }
     setRefCode(code)
     setStep('confirm')
   }
 
   function payOnline() {
+    if (!process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY) {
+      toast.error('Online payments are not configured')
+      return
+    }
     const script = document.createElement('script')
     script.src = 'https://js.paystack.co/v1/inline.js'
     script.onload = () => {
@@ -64,6 +92,7 @@ export default function GuestPortal({ hotel, rooms }: { hotel: Hotel; rooms: Roo
       })
       handler.openIframe()
     }
+    script.onerror = () => toast.error('Unable to load Paystack. Please try again.')
     document.head.appendChild(script)
   }
 
@@ -71,6 +100,12 @@ export default function GuestPortal({ hotel, rooms }: { hotel: Hotel; rooms: Roo
     e.preventDefault()
     if (!form.guest_name || !form.guest_phone || !form.checkin_date || !form.checkout_date) {
       toast.error('Please fill all required fields'); return
+    }
+    const checkin = new Date(`${form.checkin_date}T00:00:00`)
+    const checkout = new Date(`${form.checkout_date}T00:00:00`)
+    if (Number.isNaN(checkin.getTime()) || Number.isNaN(checkout.getTime()) || checkout <= checkin) {
+      toast.error('Check-out must be after check-in')
+      return
     }
     if (form.payment_method === 'online') { payOnline(); return }
     await submitBooking()
@@ -92,7 +127,7 @@ export default function GuestPortal({ hotel, rooms }: { hotel: Hotel; rooms: Roo
           <h1 className="text-3xl md:text-4xl font-bold">{hotel.name}</h1>
           {hotel.tagline && <p className="text-amber-300 mt-1">{hotel.tagline}</p>}
           {hotel.promo_headline && (
-            <div className="mt-2 px-4 py-1 rounded-full text-sm font-semibold" style={{ background: 'rgba(180,140,11,0.8)' }}>{hotel.promo_headline}</div>
+            <div className="mt-2 px-4 py-1 rounded-full text-sm font-semibold" style={{ background: 'rgba(16,185,129,0.82)' }}>{hotel.promo_headline}</div>
           )}
         </div>
         <div className="absolute top-3 right-3"><ThemeToggle /></div>
@@ -119,11 +154,16 @@ export default function GuestPortal({ hotel, rooms }: { hotel: Hotel; rooms: Roo
                     <div className="flex justify-between items-start mb-2">
                       <div>
                         <span className="font-bold text-lg">Room {room.room_number}</span>
-                        <span className="ml-2 text-sm px-2 py-0.5 rounded" style={{ background: 'rgba(180,140,11,0.15)', color: '#b8860b' }}>{room.category}</span>
+                        <span className="ml-2 text-sm px-2 py-0.5 rounded" style={{ background: 'rgba(16,185,129,0.12)', color: '#10b981' }}>{room.category}</span>
                       </div>
                       <div className="text-right">
-                        <div className="font-bold" style={{ color: '#b8860b' }}>{formatNaira(room.nightly_rate)}</div>
+                        <div className="font-bold" style={{ color: '#10b981' }}>{formatNaira(room.nightly_rate)}</div>
                         <div className="text-xs" style={{ color: 'var(--muted)' }}>per night</div>
+                        {room.short_rest_rate != null && (
+                          <div className="text-xs mt-1" style={{ color: 'var(--muted)' }}>
+                            Short rest: {formatNaira(room.short_rest_rate)}
+                          </div>
+                        )}
                       </div>
                     </div>
                     {room.amenities.length > 0 && (
@@ -153,26 +193,26 @@ export default function GuestPortal({ hotel, rooms }: { hotel: Hotel; rooms: Roo
                 <div className="font-bold">Room {selected.room_number} — {selected.category}</div>
                 <div className="text-sm" style={{ color: 'var(--muted)' }}>{nights} night{nights > 1 ? 's' : ''}</div>
               </div>
-              <div className="font-bold text-lg" style={{ color: '#b8860b' }}>{formatNaira(total)}</div>
+              <div className="font-bold text-lg" style={{ color: '#10b981' }}>{formatNaira(total)}</div>
             </div>
             <form onSubmit={handleFormSubmit} className="card p-6 space-y-4">
               <h2 className="font-bold text-lg">Guest Details</h2>
               <input className="input" placeholder="Full Name *" value={form.guest_name} onChange={e => set('guest_name', e.target.value)} required />
-              <input className="input" placeholder="Phone / WhatsApp *" value={form.guest_phone} onChange={e => set('guest_phone', e.target.value)} required />
+              <input className="input" type="tel" placeholder="Phone / WhatsApp *" value={form.guest_phone} onChange={e => set('guest_phone', e.target.value)} required />
               <div className="grid grid-cols-2 gap-3">
                 <select className="input" value={form.id_type} onChange={e => set('id_type', e.target.value)}>
-                  {['NIN', 'Voters Card', 'Drivers License', 'Passport'].map(t => <option key={t}>{t}</option>)}
+                  {['NIN', "Voter's Card", "Driver's License", 'Passport'].map(t => <option key={t}>{t}</option>)}
                 </select>
-                <input className="input" placeholder="ID Number" value={form.id_number} onChange={e => set('id_number', e.target.value)} />
+                <input className="input" placeholder="ID Number *" value={form.id_number} onChange={e => set('id_number', e.target.value)} required />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs mb-1 block" style={{ color: 'var(--muted)' }}>Check-in *</label>
-                  <input className="input" type="date" value={form.checkin_date} onChange={e => set('checkin_date', e.target.value)} required />
+                  <input className="input" type="date" min={new Date().toISOString().slice(0, 10)} value={form.checkin_date} onChange={e => set('checkin_date', e.target.value)} required />
                 </div>
                 <div>
                   <label className="text-xs mb-1 block" style={{ color: 'var(--muted)' }}>Check-out *</label>
-                  <input className="input" type="date" value={form.checkout_date} onChange={e => set('checkout_date', e.target.value)} required />
+                  <input className="input" type="date" min={form.checkin_date || new Date().toISOString().slice(0, 10)} value={form.checkout_date} onChange={e => set('checkout_date', e.target.value)} required />
                 </div>
               </div>
               <div>
@@ -204,7 +244,7 @@ export default function GuestPortal({ hotel, rooms }: { hotel: Hotel; rooms: Roo
               <CheckCircle size={48} className="mx-auto mb-4" style={{ color: '#10b981' }} />
               <h2 className="text-2xl font-bold mb-2">Booking Confirmed!</h2>
               <p style={{ color: 'var(--muted)' }} className="mb-4">Your reservation code is:</p>
-              <div className="text-4xl font-bold mb-6 py-4 rounded-xl" style={{ background: 'rgba(180,140,11,0.1)', color: '#b8860b', letterSpacing: '0.1em' }}>
+              <div className="text-4xl font-bold mb-6 py-4 rounded-xl" style={{ background: 'rgba(245,158,11,0.1)', color: '#f59e0b', letterSpacing: '0.1em' }}>
                 {refCode}
               </div>
               <p className="text-sm mb-6" style={{ color: 'var(--muted)' }}>

@@ -9,7 +9,7 @@ export default function Home() {
         <div className="absolute top-4 right-4"><ThemeToggle /></div>
         <div className="text-center max-w-xl">
           <div className="text-5xl mb-4">🏨</div>
-          <h1 className="text-4xl font-bold mb-2" style={{ color: '#b8860b' }}>ZizaStay</h1>
+          <h1 className="text-4xl font-bold mb-2" style={{ color: '#10b981' }}>ZizaStay</h1>
           <p className="text-lg mb-2" style={{ color: 'var(--muted)' }}>Multi-Hotel QR Reservation & Front-Desk SaaS</p>
           <p className="text-sm mb-8" style={{ color: 'var(--muted)' }}>Onboard your hotel, manage rooms, and let guests book via QR code.</p>
           <div className="flex gap-3 justify-center flex-wrap">

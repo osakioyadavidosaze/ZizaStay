@@ -7,7 +7,7 @@ import { X } from 'lucide-react'
 const AMENITIES = ['AC', 'Wi-Fi', '24/7 Power', 'TV', 'Hot Water', 'Mini Bar']
 
 export default function AddRoomModal({ hotelId, staffName, onClose }: { hotelId: string; staffName: string; onClose: () => void }) {
-  const [form, setForm] = useState({ room_number: '', category: 'Standard', nightly_rate: '', amenities: [] as string[], photo_url: '' })
+  const [form, setForm] = useState({ room_number: '', category: 'Standard', nightly_rate: '', short_rest_rate: '', amenities: [] as string[], photo_url: '' })
   const [uploading, setUploading] = useState(false)
   const [loading, setLoading] = useState(false)
 
@@ -32,13 +32,20 @@ export default function AddRoomModal({ hotelId, staffName, onClose }: { hotelId:
       room_number: form.room_number,
       category: form.category,
       nightly_rate: parseFloat(form.nightly_rate),
+      short_rest_rate: form.short_rest_rate ? parseFloat(form.short_rest_rate) : null,
       amenities: form.amenities,
       photo_url: form.photo_url || null,
       status: 'available',
     })
     if (error) { toast.error(error.message); setLoading(false); return }
-    await supabase.from('audit_logs').insert({ hotel_id: hotelId, staff_name: staffName, action: 'add_room', details: { room: form.room_number } })
-    toast.success(`Room ${form.room_number} added`)
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      hotel_id: hotelId,
+      staff_name: staffName,
+      action: 'add_room',
+      details: { room: form.room_number },
+    })
+    if (auditError) toast.error(`Room added, but audit log could not be saved: ${auditError.message}`)
+    else toast.success(`Room ${form.room_number} added`)
     onClose()
   }
 
@@ -55,6 +62,7 @@ export default function AddRoomModal({ hotelId, staffName, onClose }: { hotelId:
             {['Standard', 'Deluxe', 'Executive', 'VIP Suite'].map(c => <option key={c}>{c}</option>)}
           </select>
           <input className="input" type="number" placeholder="Nightly Rate (₦)" value={form.nightly_rate} onChange={e => set('nightly_rate', e.target.value)} required />
+          <input className="input" type="number" min="0" placeholder="Short-rest Rate (₦, optional)" value={form.short_rest_rate} onChange={e => set('short_rest_rate', e.target.value)} />
           <div>
             <label className="text-sm mb-2 block" style={{ color: 'var(--muted)' }}>Amenities</label>
             <div className="flex flex-wrap gap-2">
